@@ -34,6 +34,49 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+# ---------------------------------------------------------------- limpeza dos pacotes
+
+CAMPOS_NUMERICOS = ("elapsed_s", "distance_m", "pace_s", "spm", "power_w", "heart_rate", "calories",
+                    "stroke_count", "workout_state_id")
+CAMPOS_TEXTO = ("workout_type", "workout_state")
+
+
+def _numero(v):
+    """Só aceita int/float finitos (bool não conta); qualquer outra coisa vira None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+
+def _texto(v):
+    return v if isinstance(v, str) else None
+
+
+def limpar_pacote(pacote):
+    """Cópia do pacote com os campos usados pelo painel e pelo banco nos tipos esperados.
+
+    Um valor de tipo errado (por exemplo "spm": "28") vira None, em vez de derrubar o painel.
+    """
+    limpo = dict(pacote)
+    for k in ("name", "ip", "source"):
+        if k in limpo:
+            limpo[k] = _texto(limpo[k])
+    live = pacote.get("live")
+    if isinstance(live, dict):
+        live = dict(live)
+        for k in CAMPOS_NUMERICOS:
+            if k in live:
+                live[k] = _numero(live[k])
+        for k in CAMPOS_TEXTO:
+            if k in live:
+                live[k] = _texto(live[k])
+        live["rowing"] = live.get("rowing") is True
+        limpo["live"] = live
+    else:
+        limpo.pop("live", None)
+    return limpo
+
+
 # ---------------------------------------------------------------- estado de cada remo
 
 def estado_do_remo(pacote, idade_s, limite_sem_sinal):
@@ -112,7 +155,8 @@ class Painel:
         return pos
 
     def receber(self, pacote, endereco):
-        nome = str(pacote.get("name") or endereco[0]).strip().lower()
+        pacote = limpar_pacote(pacote)
+        nome = (pacote.get("name") or endereco[0]).strip().lower() or endereco[0]
         with self.lock:
             novo = nome not in self.ultimo
             self.ultimo[nome] = (pacote, time.monotonic(), endereco)
@@ -217,6 +261,8 @@ class Banco:
         self.fila.put(("posicao", (nome, pos)))
 
     def guardar(self, nome, pacote, endereco, estado):
+        bruto = pacote
+        pacote = limpar_pacote(pacote)
         live = pacote.get("live")
         if not isinstance(live, dict):
             return  # só guarda pacotes com dados do monitor
@@ -226,7 +272,7 @@ class Banco:
             live.get("elapsed_s"), live.get("distance_m"), live.get("pace_s"), live.get("spm"),
             live.get("power_w"), live.get("heart_rate"), live.get("calories"), live.get("stroke_count"),
             live.get("workout_type"), live.get("workout_state"),
-            json.dumps(pacote, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(bruto, ensure_ascii=False, separators=(",", ":")),
         )
         self.fila.put(("leitura", linha))
 
@@ -278,13 +324,29 @@ class Banco:
 
 # ---------------------------------------------------------------- UDP
 
-def escutar_udp(porta, painel, banco, contadores):
+def abrir_udp(porta):
+    """Abre a porta UDP já no início, para um erro (porta em uso) aparecer antes do painel subir.
+
+    Sem SO_REUSEADDR: uma segunda cópia do programa na mesma porta falha, em vez de dividir os pacotes.
+    """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("0.0.0.0", porta))
-    log("escutando UDP na porta %d" % porta)
+    try:
+        sock.bind(("0.0.0.0", porta))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def escutar_udp(sock, painel, banco, contadores):
+    log("escutando UDP na porta %d" % sock.getsockname()[1])
     while True:
-        dados, endereco = sock.recvfrom(4096)
+        try:
+            dados, endereco = sock.recvfrom(4096)
+        except OSError as e:  # ex.: ICMP "porta inalcançável" no Windows; não para de escutar
+            log("erro no UDP: %s" % e)
+            time.sleep(0.1)
+            continue
         try:
             pacote = json.loads(dados.decode("utf-8"))
             if not isinstance(pacote, dict):
@@ -295,9 +357,13 @@ def escutar_udp(porta, painel, banco, contadores):
                 log("pacote inválido de %s: %s" % (endereco[0], e))
             continue
         contadores["recebidos"] += 1
-        nome = painel.receber(pacote, endereco)
-        if banco:
-            banco.guardar(nome, pacote, endereco, estado_do_remo(pacote, 0, 1))
+        try:
+            nome = painel.receber(pacote, endereco)
+            if banco:
+                banco.guardar(nome, pacote, endereco, estado_do_remo(limpar_pacote(pacote), 0, 1))
+        except Exception as e:  # um pacote estranho nunca pode parar a recepção dos outros remos
+            contadores["invalidos"] += 1
+            log("erro ao tratar pacote de %s: %r" % (endereco[0], e))
 
 
 # ---------------------------------------------------------------- HTTP
@@ -412,13 +478,18 @@ def main(argv=None):
     contadores = {"recebidos": 0, "invalidos": 0}
 
     try:
-        t = threading.Thread(target=escutar_udp, args=(a.porta_udp, painel, banco, contadores),
-                             name="udp", daemon=True)
-        t.start()
+        sock = abrir_udp(a.porta_udp)
+    except OSError as e:
+        print("Não consegui abrir a porta UDP %d: %s" % (a.porta_udp, e), file=sys.stderr)
+        print("Outro programa (ou outra cópia do PMxPanel) já está usando essa porta?", file=sys.stderr)
+        return 1
+    try:
         http = ThreadingHTTPServer(("0.0.0.0", a.porta_web), criar_handler(painel, banco))
     except OSError as e:
-        print("Não consegui abrir a porta: %s" % e, file=sys.stderr)
+        sock.close()
+        print("Não consegui abrir a porta web %d: %s" % (a.porta_web, e), file=sys.stderr)
         return 1
+    threading.Thread(target=escutar_udp, args=(sock, painel, banco, contadores), name="udp", daemon=True).start()
     http.daemon_threads = True
 
     print("PMxPanel %s" % VERSAO)

@@ -59,6 +59,26 @@ class TestEstado(unittest.TestCase):
         self.assertEqual(snap["fora_da_grade"], ["outro"])
 
 
+class TestPacoteMalformado(unittest.TestCase):
+    def test_tipos_errados_nao_quebram(self):
+        p = pmxpanel.Painel()
+        end = ("10.0.0.9", 1)
+        ruim = {"name": "remo-01", "source": "usb",
+                "live": {"spm": "28", "rowing": True, "distance_m": "10", "pace_s": [1], "workout_state_id": "1"}}
+        p.receber(ruim, end)
+        p.receber({"name": {"x": 1}, "source": 5, "live": "nada"}, end)
+        snap = p.snapshot()  # não pode lançar exceção
+        r1 = snap["remos"][0]
+        self.assertEqual((r1["nome"], r1["voga_spm"], r1["distancia_m"]), ("remo-01", None, None))
+        self.assertIn("10.0.0.9", [r["nome"] for r in snap["remos"]])
+        json.dumps(snap)
+
+    def test_limpar(self):
+        l = pmxpanel.limpar_pacote({"live": {"spm": True, "pace_s": float("nan"), "power_w": 200, "rowing": "sim"}})
+        self.assertEqual((l["live"]["spm"], l["live"]["pace_s"], l["live"]["power_w"], l["live"]["rowing"]),
+                         (None, None, 200, False))
+
+
 class TestServidor(unittest.TestCase):
     """Sobe o servidor de verdade em portas livres, manda UDP e confere painel, SSE, banco e CSV."""
 
@@ -109,6 +129,32 @@ class TestServidor(unittest.TestCase):
 
         csv = urllib.request.urlopen("http://127.0.0.1:%d/api/leituras.csv?remo=remo-02" % web).read()
         self.assertEqual(len(csv.decode("utf-8-sig").strip().splitlines()), 4)
+
+        # pacote com tipos errados: painel e recepção UDP continuam funcionando
+        s.sendto(json.dumps({"name": "remo-07", "source": "usb", "ip": {"a": 1},
+                             "live": {"spm": "28", "rowing": True}}).encode(), ("127.0.0.1", udp))
+        time.sleep(0.2)
+        s.sendto(json.dumps(pacote("remo-03")).encode(), ("127.0.0.1", udp))
+        time.sleep(0.3)
+        estado = json.load(urllib.request.urlopen("http://127.0.0.1:%d/api/estado" % web))
+        self.assertEqual(estado["remos"][2]["estado"], "remando")
+        self.assertEqual(estado["remos"][6]["nome"], "remo-07")
+        time.sleep(1.5)
+        con = sqlite3.connect(db)
+        self.assertEqual(con.execute("SELECT count(*) FROM leituras WHERE remo='remo-03'").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT count(*) FROM leituras WHERE remo='remo-07'").fetchone()[0], 1)
+        con.close()
+
+    def test_porta_udp_ocupada(self):
+        ocupada = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        ocupada.bind(("0.0.0.0", 0))
+        try:
+            porta = ocupada.getsockname()[1]
+            web = self.porta_livre(socket.SOCK_STREAM)
+            rc = pmxpanel.main(["--porta-udp", str(porta), "--porta-web", str(web), "--sem-banco"])
+            self.assertEqual(rc, 1)
+        finally:
+            ocupada.close()
 
 
 if __name__ == "__main__":
