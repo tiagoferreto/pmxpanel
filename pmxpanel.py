@@ -442,15 +442,21 @@ def criar_handler(painel, banco):
     return Handler
 
 
-def ips_locais():
-    ips = set()
+def ip_principal():
+    """IP desta máquina na rede local (o que vai na configuração dos PMxMonitor), ou None sem rede."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("10.255.255.255", 1))  # não envia nada; só descobre a interface de saída
-        ips.add(s.getsockname()[0])
-        s.close()
+        ip = s.getsockname()[0]
     except OSError:
-        pass
+        return None
+    finally:
+        s.close()
+    return None if ip.startswith("127.") else ip
+
+
+def ips_locais():
+    ips = {ip_principal()} - {None}
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ips.add(info[4][0])

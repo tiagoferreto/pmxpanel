@@ -85,6 +85,21 @@ class Remo:
         return pacote
 
 
+def simular(destino, quantos=10, segundos=0):
+    """Manda os pacotes de `quantos` remos para destino=(ip, porta), uma vez por segundo."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    remos = [Remo(n) for n in range(1, quantos + 1)]
+    inicio = time.monotonic()
+    t = 0
+    while not segundos or t < segundos:
+        for r in remos:
+            pacote = r.passo(t)
+            if pacote is not None:
+                sock.sendto(json.dumps(pacote, ensure_ascii=False).encode("utf-8"), destino)
+        t += 1
+        time.sleep(max(0.0, inicio + t - time.monotonic()))
+
+
 def main():
     p = argparse.ArgumentParser(description="Simulador de PMxMonitor para testar o PMxPanel")
     p.add_argument("--destino", default="127.0.0.1:5050", help="ip:porta do PMxPanel (padrão 127.0.0.1:5050)")
@@ -94,19 +109,9 @@ def main():
 
     host, _, porta = a.destino.partition(":")
     destino = (host, int(porta or 5050))
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    remos = [Remo(n) for n in range(1, a.remos + 1)]
-    print("simulando %d remos para %s:%d (Ctrl+C para sair)" % (len(remos), destino[0], destino[1]))
-    inicio = time.monotonic()
-    t = 0
+    print("simulando %d remos para %s:%d (Ctrl+C para sair)" % (a.remos, destino[0], destino[1]))
     try:
-        while not a.segundos or t < a.segundos:
-            for r in remos:
-                pacote = r.passo(t)
-                if pacote is not None:
-                    sock.sendto(json.dumps(pacote, ensure_ascii=False).encode("utf-8"), destino)
-            t += 1
-            time.sleep(max(0.0, inicio + t - time.monotonic()))
+        simular(destino, a.remos, a.segundos)
     except KeyboardInterrupt:
         pass
 

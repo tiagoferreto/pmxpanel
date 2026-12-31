@@ -12,7 +12,9 @@ PMxMonitor (ESP32 + PM4/PM5)  --UDP 5050, JSON 1x/s-->  PMxPanel (computador)  -
 - Mostra o painel no layout Compacta (grade 2×5: distância, ritmo /500m e voga), atualizado a cada segundo.
 - Guarda cada leitura num banco SQLite, que pode ser exportado como planilha.
 
-É um programa em Python que só usa a biblioteca padrão: não há nada para instalar além do próprio Python.
+O servidor (`pmxpanel.py`) é um programa em Python que só usa a biblioteca padrão: não há nada para instalar além do próprio Python.
+
+Há também uma versão que desenha o painel direto na tela, sem navegador, com Pygame: veja [Painel na tela, sem navegador](#painel-na-tela-sem-navegador).
 
 ## Instalar
 
@@ -52,6 +54,49 @@ Se os remos não aparecerem, verifique se o firewall do computador libera a port
 | `--sem-banco` | | não guarda as leituras |
 | `--remos` | | ordem fixa da grade, por exemplo `--remos remo-01,remo-02,remo-03` |
 | `--sem-sinal` | 5 | segundos sem dados até o remo aparecer como "sem sinal" |
+
+## Painel na tela, sem navegador
+
+O `painel_tv.py` mostra o mesmo layout numa janela própria, desenhada com Pygame. Ele recebe os dados e grava no mesmo banco, então roda **no lugar** do `pmxpanel.py`, e não junto: os dois usam a porta UDP 5050. Foi feito para testar num computador comum e depois ir para um Raspberry Pi Zero ligado na TV.
+
+Instalar, uma vez só, dentro da pasta do repositório:
+
+```
+python3 -m venv .venv
+.venv/bin/python -m pip install pygame-ce
+```
+
+`pygame-ce` é a edição da comunidade do Pygame, que já vem pronta para as versões mais novas do Python. O `pygame` original também serve.
+
+Testar com 10 remos simulados (não grava nada no banco):
+
+```
+.venv/bin/python painel_tv.py --simular
+```
+
+Usar com as placas:
+
+```
+.venv/bin/python painel_tv.py
+```
+
+No Windows, crie com `python -m venv .venv` e troque `.venv/bin/python` por `.venv\Scripts\python`.
+
+Enquanto nenhum remo aparece, o topo mostra o IP e a porta para colocar na aba **Rede** de cada PMxMonitor. Se o firewall perguntar, permita que o Python receba conexões.
+
+| Tecla | O que faz |
+|---|---|
+| F | entra e sai da tela cheia |
+| Esc | sai da tela cheia |
+| Q | fecha |
+
+Valem também as opções `--porta-udp`, `--banco`, `--sem-banco`, `--remos` e `--sem-sinal`, iguais às de cima, e `--tela-cheia`, que já abre ocupando a tela toda.
+
+Para exportar a planilha com este painel aberto, rode também `python3 pmxpanel.py --porta-udp 5051` e use os endereços de [Banco de dados](#banco-de-dados).
+
+No Raspberry Pi (ainda não testado): `sudo apt install python3-pygame` e `python3 painel_tv.py --tela-cheia`.
+
+A fonte é a Barlow Condensed, incluída em `fontes/` com a licença dela (SIL Open Font License).
 
 ## Em que posição cada remo aparece
 
